@@ -1,8 +1,8 @@
 
 import os
 import re
-import discord
 
+import discord
 from discord.ext import commands
 from dotenv import load_dotenv
 
@@ -18,9 +18,10 @@ load_dotenv()
 
 TOKEN = os.getenv("DISCORD_TOKEN")
 
-if not TOKEN or TOKEN == "COLLE_TON_TOKEN_ICI":
+if not TOKEN:
     raise RuntimeError(
-        "Token Discord introuvable. Vérifie ton fichier .env."
+        "Token Discord introuvable. Vérifie ton fichier .env "
+        "ou les variables d'environnement de l'hébergement."
     )
 
 intents = discord.Intents.default()
@@ -56,6 +57,7 @@ GRADE_ABBREVIATIONS = {
 
 def get_grade_abbreviation(grade):
     grade = str(grade or "Agent").strip()
+
     return GRADE_ABBREVIATIONS.get(
         grade,
         grade[:12].upper()
@@ -99,6 +101,15 @@ class PoliceBot(commands.Bot):
         self.db.setdefault("agent_profiles", {})
         self.db.setdefault("matricules", {})
         self.db.setdefault("settings", {})
+        self.db.setdefault("mandates", {})
+        self.db.setdefault("absences", {})
+
+    async def update_matricule_registry(self):
+        """
+        Actualise le registre officiel des matricules.
+        Renvoie True si la mise à jour a réussi.
+        """
+        return await update_matricule_registry(self)
 
     async def setup_hook(self):
 
@@ -128,7 +139,6 @@ class PoliceBot(commands.Bot):
                 )
                 raise
 
-        # Synchronisation des commandes slash sur le serveur.
         guild = discord.Object(id=GUILD_ID)
 
         self.tree.copy_global_to(guild=guild)
@@ -164,25 +174,25 @@ async def update_matricule_registry(client):
         print(
             "[REGISTRE] ID du salon matricules absent de config.py."
         )
-        return
+        return False
 
-    channel = client.get_channel(channel_id)
+    channel = client.get_channel(int(channel_id))
 
     if channel is None:
         try:
-            channel = await client.fetch_channel(channel_id)
+            channel = await client.fetch_channel(int(channel_id))
 
         except (discord.HTTPException, discord.Forbidden) as error:
             print(
                 f"[REGISTRE] Salon inaccessible : {error!r}"
             )
-            return
+            return False
 
     if not isinstance(channel, discord.TextChannel):
         print(
             "[REGISTRE] Le salon configuré n'est pas textuel."
         )
-        return
+        return False
 
     profiles = client.db.setdefault("agent_profiles", {})
     legacy = client.db.setdefault("matricules", {})
@@ -190,7 +200,7 @@ async def update_matricule_registry(client):
     assigned = {}
 
     # ------------------------------------------------------
-    # FICHES INDIVIDUELLES
+    # FICHES INDIVIDUELLES VALIDÉES
     # ------------------------------------------------------
 
     for user_id, profile in profiles.items():
@@ -224,16 +234,18 @@ async def update_matricule_registry(client):
 
         number = int(match.group(1))
 
-        if 0 <= number <= 100:
-            assigned[number] = {
-                "user_id": str(
-                    profile.get("user_id") or user_id
-                ),
-                "grade": profile.get(
-                    "grade",
-                    "Grade non renseigné"
-                ),
-            }
+        if not 0 <= number <= 100:
+            continue
+
+        assigned[number] = {
+            "user_id": str(
+                profile.get("user_id") or user_id
+            ),
+            "grade": profile.get(
+                "grade",
+                "Grade non renseigné"
+            ),
+        }
 
     # ------------------------------------------------------
     # ANCIENNES ATTRIBUTIONS
@@ -258,7 +270,11 @@ async def update_matricule_registry(client):
 
         number = int(match.group(1))
 
-        if 0 <= number <= 100 and number not in assigned:
+        if not 0 <= number <= 100:
+            continue
+
+        # Une fiche validée est prioritaire.
+        if number not in assigned:
             assigned[number] = {
                 "user_id": str(user_id),
                 "grade": "Fiche à compléter",
@@ -276,6 +292,7 @@ async def update_matricule_registry(client):
         entry = assigned.get(number)
 
         if entry:
+
             user_id = entry["user_id"]
 
             grade = discord.utils.escape_markdown(
@@ -288,12 +305,20 @@ async def update_matricule_registry(client):
             )
 
         else:
+
             lines.append(
                 f"**{matricule}** — *Disponible*"
             )
 
+    # ------------------------------------------------------
+    # EMBED
+    # ------------------------------------------------------
+
     embed = discord.Embed(
         title="🇫🇷 REGISTRE OFFICIEL DES MATRICULES",
+        description=(
+            "Registre automatique des agents de la Police Nationale."
+        ),
         color=discord.Color.dark_blue(),
         timestamp=discord.utils.utcnow()
     )
@@ -328,7 +353,7 @@ async def update_matricule_registry(client):
     )
 
     # ------------------------------------------------------
-    # MISE À JOUR DU MESSAGE UNIQUE
+    # MESSAGE UNIQUE
     # ------------------------------------------------------
 
     settings = client.db.setdefault("settings", {})
@@ -340,6 +365,7 @@ async def update_matricule_registry(client):
     registry_message = None
 
     if message_id:
+
         try:
             registry_message = await channel.fetch_message(
                 int(message_id)
@@ -350,41 +376,56 @@ async def update_matricule_registry(client):
 
         except (discord.HTTPException, discord.Forbidden) as error:
             print(
-                f"[REGISTRE] Lecture du message impossible : {error!r}"
+                f"[REGISTRE] Lecture impossible : {error!r}"
             )
-            return
+            return False
+
+        except (ValueError, TypeError):
+            registry_message = None
 
     try:
+
         if registry_message:
 
             await registry_message.edit(
                 content=None,
-                embed=embed
+                embed=embed,
+                allowed_mentions=discord.AllowedMentions.none()
             )
 
         else:
+
             registry_message = await channel.send(
-                embed=embed
+                embed=embed,
+                allowed_mentions=discord.AllowedMentions.none()
             )
 
             settings["matricule_registry_message_id"] = (
-                registry_message.id
+                str(registry_message.id)
             )
 
         save_db(client.db)
 
         print("[REGISTRE] Embed actualisé.")
 
+        return True
+
     except discord.Forbidden:
+
         print(
             "[REGISTRE] Permissions manquantes : "
             "voir le salon, envoyer et modifier les messages."
         )
 
+        return False
+
     except discord.HTTPException as error:
+
         print(
             f"[REGISTRE] Erreur Discord : {error!r}"
         )
+
+        return False
 
 
 # ==========================================================
@@ -400,7 +441,12 @@ async def on_ready():
     print("Police Nationale Bot opérationnel.")
     print("-----------------------------------")
 
-    await update_matricule_registry(bot)
+    success = await bot.update_matricule_registry()
+
+    if success:
+        print("[REGISTRE] Mise à jour réussie.")
+    else:
+        print("[REGISTRE] Mise à jour non effectuée.")
 
 
 # ==========================================================
@@ -439,17 +485,20 @@ async def on_member_update(before, after):
         return
 
     try:
+
         await after.edit(
             nick=desired_nickname,
             reason="Synchronisation du pseudo avec la fiche PN"
         )
 
     except discord.Forbidden:
+
         print(
             f"[PSEUDO] Impossible de modifier le pseudo de {after.id}."
         )
 
     except discord.HTTPException as error:
+
         print(
             f"[PSEUDO] Erreur : {error!r}"
         )
@@ -474,12 +523,16 @@ async def on_app_command_error(interaction, error):
     )
 
     try:
+
         if interaction.response.is_done():
+
             await interaction.followup.send(
                 message,
                 ephemeral=True
             )
+
         else:
+
             await interaction.response.send_message(
                 message,
                 ephemeral=True

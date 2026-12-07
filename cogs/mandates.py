@@ -9,18 +9,26 @@ from utils.helpers import (
     has_any_role,
     send_log,
     can_manage_target,
+    is_super_admin,
 )
 
 
 def can_approve(member):
-    return has_any_role(member, MANDATE_APPROVER_ROLE_KEYS)
+    """Vérifie si le membre peut traiter les mandats."""
+    return (
+        is_super_admin(member)
+        or has_any_role(member, MANDATE_APPROVER_ROLE_KEYS)
+    )
 
 
 class MandateView(discord.ui.View):
 
-    def __init__(self, bot):
+    def __init__(self, bot, disabled=False):
         super().__init__(timeout=None)
         self.bot = bot
+
+        for child in self.children:
+            child.disabled = disabled
 
     async def decide(self, interaction, accepted):
 
@@ -62,30 +70,54 @@ class MandateView(discord.ui.View):
 
         requester_id = int(row.get("requester", 0))
 
+        # Un demandeur ne peut jamais traiter son propre mandat,
+        # même s'il est super-administrateur.
+        if interaction.user.id == requester_id:
+            return await interaction.response.send_message(
+                "⛔ Tu ne peux pas accepter ou refuser ton propre mandat.",
+                ephemeral=True
+            )
+
         requester = interaction.guild.get_member(requester_id)
 
         if requester is None:
             try:
                 requester = await interaction.guild.fetch_member(requester_id)
+            except discord.NotFound:
+                return await interaction.response.send_message(
+                    "❌ Le demandeur ne fait plus partie du serveur.",
+                    ephemeral=True
+                )
+            except discord.Forbidden:
+                return await interaction.response.send_message(
+                    "❌ Je ne peux pas vérifier le demandeur.",
+                    ephemeral=True
+                )
             except discord.HTTPException:
                 return await interaction.response.send_message(
-                    "Impossible de retrouver le demandeur sur le serveur.",
+                    "❌ Impossible de retrouver le demandeur.",
                     ephemeral=True
                 )
 
-        if not can_manage_target(interaction.user, requester):
-            return await interaction.response.send_message(
-                "⛔ Hiérarchie insuffisante : tu ne peux pas traiter "
-                "le mandat d'un membre de grade égal ou supérieur au tien.",
-                ephemeral=True
-            )
+        # Les super-administrateurs peuvent traiter les mandats
+        # sans être bloqués par la hiérarchie.
+        # Les autres validateurs doivent respecter la hiérarchie.
+        if not is_super_admin(interaction.user):
+            if not can_manage_target(interaction.user, requester):
+                return await interaction.response.send_message(
+                    "⛔ **Hiérarchie insuffisante.**\n"
+                    "Tu ne peux pas traiter le mandat d'un membre "
+                    "de grade égal ou supérieur au tien.",
+                    ephemeral=True
+                )
 
         status = "Accepté" if accepted else "Refusé"
+        now = discord.utils.utcnow()
 
         row["status"] = status
         row["decision_by"] = str(interaction.user)
         row["decision_by_id"] = str(interaction.user.id)
-        row["decision_at"] = discord.utils.utcnow().isoformat()
+        row["decision_at"] = now.isoformat()
 
         add_history(
             db,
@@ -100,7 +132,9 @@ class MandateView(discord.ui.View):
         embed = (
             interaction.message.embeds[0]
             if interaction.message.embeds
-            else discord.Embed(title=f"Demande de mandat #{mandate_id}")
+            else discord.Embed(
+                title=f"Demande de mandat #{mandate_id}"
+            )
         )
 
         embed.color = (
@@ -109,27 +143,49 @@ class MandateView(discord.ui.View):
             else discord.Color.red()
         )
 
+        # Mettre à jour le champ Statut au lieu de le dupliquer.
+        status_index = next(
+            (
+                index
+                for index, field in enumerate(embed.fields)
+                if field.name == "Statut"
+            ),
+            None
+        )
+
+        if status_index is not None:
+            embed.set_field_at(
+                status_index,
+                name="Statut",
+                value=f"**{'🟢' if accepted else '🔴'} {status}**",
+                inline=False
+            )
+        else:
+            embed.add_field(
+                name="Statut",
+                value=f"**{status}**",
+                inline=False
+            )
+
         embed.add_field(
-            name="Décision",
-            value=f"**{status}** par {interaction.user.mention}",
+            name="Décision prise par",
+            value=interaction.user.mention,
             inline=False
         )
 
         embed.add_field(
             name="Date de décision",
-            value=discord.utils.format_dt(
-                discord.utils.utcnow(),
-                "F"
-            ),
+            value=discord.utils.format_dt(now, "F"),
             inline=False
         )
 
-        for child in self.children:
-            child.disabled = True
+        # Une vue désactivée dédiée évite de désactiver les boutons
+        # des autres mandats après un redémarrage du bot.
+        disabled_view = MandateView(self.bot, disabled=True)
 
         await interaction.response.edit_message(
             embed=embed,
-            view=self
+            view=disabled_view
         )
 
         await send_log(
@@ -137,6 +193,7 @@ class MandateView(discord.ui.View):
             f"Mandat {status.lower()}",
             f"**Demande :** #{mandate_id}\n"
             f"**Demandeur :** {requester.mention}\n"
+            f"**Décision :** {status}\n"
             f"**Décision par :** {interaction.user.mention}"
         )
 
@@ -203,7 +260,11 @@ class Mandates(commands.Cog):
                 ephemeral=True
             )
 
-        if len(objet) > 1000 or len(lieu) > 1000 or len(personne) > 1000:
+        if (
+            len(objet) > 1000
+            or len(lieu) > 1000
+            or len(personne) > 1000
+        ):
             return await interaction.response.send_message(
                 "❌ Chaque champ est limité à 1000 caractères.",
                 ephemeral=True
@@ -219,11 +280,11 @@ class Mandates(commands.Cog):
                 ephemeral=True
             )
 
-        channel = self.bot.get_channel(channel_id)
+        channel = self.bot.get_channel(int(channel_id))
 
         if channel is None:
             try:
-                channel = await self.bot.fetch_channel(channel_id)
+                channel = await self.bot.fetch_channel(int(channel_id))
             except discord.HTTPException:
                 return await interaction.followup.send(
                     "❌ Impossible de retrouver le salon des mandats.",
@@ -232,7 +293,8 @@ class Mandates(commands.Cog):
 
         if not isinstance(channel, discord.TextChannel):
             return await interaction.followup.send(
-                "❌ Le salon configuré pour les mandats n'est pas un salon textuel.",
+                "❌ Le salon configuré pour les mandats "
+                "n'est pas un salon textuel.",
                 ephemeral=True
             )
 
@@ -300,13 +362,16 @@ class Mandates(commands.Cog):
         try:
             message = await channel.send(
                 embed=embed,
-                view=view
+                view=view,
+                allowed_mentions=discord.AllowedMentions.none()
             )
 
         except discord.HTTPException as error:
             print(f"[MANDATS] Erreur de publication : {error!r}")
 
-            db["mandates"][mandate_id]["status"] = "Erreur de publication"
+            db["mandates"][mandate_id]["status"] = (
+                "Erreur de publication"
+            )
             save_db(db)
 
             return await interaction.followup.send(

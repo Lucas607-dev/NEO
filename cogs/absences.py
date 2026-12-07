@@ -60,6 +60,14 @@ class Absences(commands.Cog):
         db.setdefault("absences", {})
         return db
 
+    def get_absence_role(self, guild):
+        role_id = ROLES.get("absence")
+
+        if not role_id:
+            return None
+
+        return guild.get_role(int(role_id))
+
     # ======================================================
     # ENREGISTRER UNE ABSENCE
     # ======================================================
@@ -107,8 +115,7 @@ class Absences(commands.Cog):
                 ephemeral=True
             )
 
-        role_id = ROLES.get("absence")
-        role = interaction.guild.get_role(role_id) if role_id else None
+        role = self.get_absence_role(interaction.guild)
 
         if role is None:
             return await interaction.followup.send(
@@ -116,7 +123,9 @@ class Absences(commands.Cog):
                 ephemeral=True
             )
 
-        if role >= interaction.guild.me.top_role:
+        bot_member = interaction.guild.me
+
+        if bot_member is None or role >= bot_member.top_role:
             return await interaction.followup.send(
                 "⛔ Le rôle Absence doit être placé sous le rôle du bot.",
                 ephemeral=True
@@ -179,7 +188,7 @@ class Absences(commands.Cog):
     # ======================================================
 
     @app_commands.command(
-        name="liste absences",
+        name="liste_absences",
         description="Afficher les absences actives."
     )
     @app_commands.guild_only()
@@ -194,7 +203,6 @@ class Absences(commands.Cog):
                 continue
 
             member = interaction.guild.get_member(int(uid))
-
             name = member.mention if member else f"`{uid}`"
 
             status = (
@@ -215,10 +223,29 @@ class Absences(commands.Cog):
                 ephemeral=True
             )
 
+        description = ""
+        displayed = 0
+
+        for row_text in rows:
+            if len(description) + len(row_text) + 2 > 4000:
+                break
+
+            description += row_text + "\n\n"
+            displayed += 1
+
+        if displayed < len(rows):
+            description += (
+                f"\n… et {len(rows) - displayed} autre(s) absence(s)."
+            )
+
         embed = discord.Embed(
             title="📅 Gestion des absences",
-            description="\n\n".join(rows)[:4000],
+            description=description,
             color=discord.Color.orange()
+        )
+
+        embed.set_footer(
+            text=f"{len(rows)} absence(s) active(s)"
         )
 
         await interaction.response.send_message(
@@ -231,7 +258,7 @@ class Absences(commands.Cog):
     # ======================================================
 
     @app_commands.command(
-        name="valider absence",
+        name="valider_absence",
         description="Valider l'absence d'un agent."
     )
     @app_commands.describe(membre="Agent concerné")
@@ -266,6 +293,8 @@ class Absences(commands.Cog):
             )
 
         row["validated"] = True
+        row["validated_by"] = str(interaction.user.id)
+        row["validated_at"] = discord.utils.utcnow().isoformat()
 
         add_history(
             db,
@@ -294,7 +323,7 @@ class Absences(commands.Cog):
     # ======================================================
 
     @app_commands.command(
-        name="refuser absence",
+        name="refuser_absence",
         description="Refuser l'absence d'un agent."
     )
     @app_commands.describe(membre="Agent concerné")
@@ -322,8 +351,7 @@ class Absences(commands.Cog):
                 ephemeral=True
             )
 
-        role_id = ROLES.get("absence")
-        role = interaction.guild.get_role(role_id) if role_id else None
+        role = self.get_absence_role(interaction.guild)
 
         if role and role in membre.roles:
             try:
@@ -344,6 +372,8 @@ class Absences(commands.Cog):
 
         row["active"] = False
         row["validated"] = False
+        row["refused_by"] = str(interaction.user.id)
+        row["refused_at"] = discord.utils.utcnow().isoformat()
 
         add_history(
             db,
@@ -371,7 +401,7 @@ class Absences(commands.Cog):
     # ======================================================
 
     @app_commands.command(
-        name="fin absence",
+        name="fin_absence",
         description="Terminer l'absence d'un agent."
     )
     @app_commands.describe(membre="Agent concerné")
@@ -399,8 +429,7 @@ class Absences(commands.Cog):
                 ephemeral=True
             )
 
-        role_id = ROLES.get("absence")
-        role = interaction.guild.get_role(role_id) if role_id else None
+        role = self.get_absence_role(interaction.guild)
 
         if role and role in membre.roles:
             try:
@@ -421,6 +450,7 @@ class Absences(commands.Cog):
 
         row["active"] = False
         row["ended_at"] = discord.utils.utcnow().isoformat()
+        row["ended_by"] = str(interaction.user.id)
 
         add_history(
             db,

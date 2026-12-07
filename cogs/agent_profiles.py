@@ -15,6 +15,10 @@ from utils.helpers import (
 )
 
 
+# ==========================================================
+# CONFIGURATION
+# ==========================================================
+
 MATRICULE_PATTERN = re.compile(
     r"^PN-(?:0[0-9]|[1-9][0-9]|100)$"
 )
@@ -40,6 +44,10 @@ GRADE_ABBREVIATIONS = {
 }
 
 
+# ==========================================================
+# PERMISSIONS
+# ==========================================================
+
 def can_manage_profiles(member):
     return (
         is_super_admin(member)
@@ -50,6 +58,23 @@ def can_manage_profiles(member):
     )
 
 
+def can_manage_this_profile(actor, target):
+    """
+    Les super-admins peuvent gérer toutes les fiches,
+    y compris leur propre fiche.
+
+    Les autres responsables restent soumis à la hiérarchie.
+    """
+    if is_super_admin(actor):
+        return True
+
+    return can_manage_target(actor, target)
+
+
+# ==========================================================
+# PSEUDO OFFICIEL
+# ==========================================================
+
 def build_nickname(profile):
     grade = str(profile.get("grade", "Agent")).strip()
 
@@ -58,39 +83,73 @@ def build_nickname(profile):
         grade[:12].upper()
     )
 
-    matricule = profile.get("matricule", "PN-00")
-    rp_name = profile.get("rp_name", "Agent")
+    matricule = str(profile.get("matricule", "PN-00"))
+    rp_name = str(profile.get("rp_name", "Agent"))
 
     prefix = f"[{abbreviation}-{matricule}] "
+    available = max(1, 32 - len(prefix))
 
-    return prefix + str(rp_name)[:max(1, 32 - len(prefix))]
+    return prefix + rp_name[:available]
 
+
+# ==========================================================
+# COG PRINCIPAL
+# ==========================================================
 
 class AgentProfiles(commands.Cog):
 
     def __init__(self, bot):
         self.bot = bot
+
         self.bot.db.setdefault("agent_profiles", {})
         self.bot.db.setdefault("matricules", {})
+
+    # ======================================================
+    # VÉRIFICATION DU SERVEUR
+    # ======================================================
+
+    def is_correct_guild(self, interaction):
+        return (
+            interaction.guild is not None
+            and interaction.guild.id == GUILD_ID
+        )
 
     # ======================================================
     # REGISTRE DES MATRICULES
     # ======================================================
 
     async def update_registry(self):
+        """
+        Appelle la fonction de mise à jour exposée par bot.py.
+        """
+
         if not hasattr(self.bot, "update_matricule_registry"):
+            print(
+                "[MATRICULES] Fonction update_matricule_registry "
+                "non disponible sur le bot."
+            )
             return False
 
-        await self.bot.update_matricule_registry()
-        return True
+        try:
+            await self.bot.update_matricule_registry()
+            return True
 
-    def matricule_is_taken(self, matricule, excluded_user_id=None):
+        except Exception as error:
+            print(f"[MATRICULES] Erreur de mise à jour : {error!r}")
+            return False
+
+    def matricule_is_taken(
+        self,
+        matricule,
+        excluded_user_id=None
+    ):
         matricule = matricule.upper().replace(" ", "")
 
         profiles = self.bot.db.setdefault("agent_profiles", {})
         legacy = self.bot.db.setdefault("matricules", {})
 
         for user_id, profile in profiles.items():
+
             if str(user_id) == str(excluded_user_id):
                 continue
 
@@ -108,6 +167,7 @@ class AgentProfiles(commands.Cog):
                 return True
 
         for user_id, data in legacy.items():
+
             if str(user_id) == str(excluded_user_id):
                 continue
 
@@ -128,6 +188,7 @@ class AgentProfiles(commands.Cog):
     # ======================================================
 
     async def get_profile_channel(self):
+
         channel_id = CHANNELS.get("agent_profiles")
 
         if not channel_id:
@@ -138,6 +199,7 @@ class AgentProfiles(commands.Cog):
         if channel is None:
             try:
                 channel = await self.bot.fetch_channel(channel_id)
+
             except discord.HTTPException as error:
                 print(f"[FICHES] Salon inaccessible : {error!r}")
                 return None
@@ -148,10 +210,11 @@ class AgentProfiles(commands.Cog):
         return None
 
     # ======================================================
-    # PSEUDO OFFICIEL
+    # MODIFICATION DU PSEUDO
     # ======================================================
 
     async def rename_member(self, member, profile):
+
         nickname = build_nickname(profile)
 
         try:
@@ -159,26 +222,37 @@ class AgentProfiles(commands.Cog):
                 nick=nickname,
                 reason="Fiche Police Nationale validée"
             )
+
             return True, nickname
 
         except discord.Forbidden:
-            return False, "Permissions de modification du pseudo insuffisantes."
+            return (
+                False,
+                "Permissions de modification du pseudo insuffisantes."
+            )
 
         except discord.HTTPException as error:
             print(f"[PSEUDO] Erreur : {error!r}")
-            return False, "Erreur Discord pendant le changement de pseudo."
+
+            return (
+                False,
+                "Erreur Discord pendant le changement de pseudo."
+            )
 
     # ======================================================
-    # EMBED FICHE
+    # EMBED DE LA FICHE
     # ======================================================
 
     def create_profile_embed(self, member, profile):
+
         status = profile.get("status", "Non renseigné")
 
         if status == "Validée":
             color = discord.Color.green()
+
         elif status == "Refusée":
             color = discord.Color.red()
+
         else:
             color = discord.Color.orange()
 
@@ -251,7 +325,9 @@ class AgentProfiles(commands.Cog):
                 inline=True
             )
 
-        embed.set_thumbnail(url=member.display_avatar.url)
+        embed.set_thumbnail(
+            url=member.display_avatar.url
+        )
 
         embed.set_footer(
             text="Police Nationale • Gestion des fiches agents"
@@ -264,6 +340,7 @@ class AgentProfiles(commands.Cog):
     # ======================================================
 
     async def refresh_profile_message(self, member, profile):
+
         channel = await self.get_profile_channel()
 
         if channel is None:
@@ -272,11 +349,17 @@ class AgentProfiles(commands.Cog):
         message_id = profile.get("profile_message_id")
 
         if message_id:
+
             try:
-                message = await channel.fetch_message(int(message_id))
+                message = await channel.fetch_message(
+                    int(message_id)
+                )
 
                 await message.edit(
-                    embed=self.create_profile_embed(member, profile)
+                    embed=self.create_profile_embed(
+                        member,
+                        profile
+                    )
                 )
 
                 return True
@@ -290,10 +373,14 @@ class AgentProfiles(commands.Cog):
 
         try:
             message = await channel.send(
-                embed=self.create_profile_embed(member, profile)
+                embed=self.create_profile_embed(
+                    member,
+                    profile
+                )
             )
 
             profile["profile_message_id"] = str(message.id)
+
             save_db(self.bot.db)
 
             return True
@@ -307,12 +394,18 @@ class AgentProfiles(commands.Cog):
     # ======================================================
 
     def get_target_profile(self, member):
-        profiles = self.bot.db.setdefault("agent_profiles", {})
+
+        profiles = self.bot.db.setdefault(
+            "agent_profiles",
+            {}
+        )
+
         profile = profiles.get(str(member.id))
 
         return profile if isinstance(profile, dict) else None
 
     async def check_manager(self, interaction, member):
+
         actor = interaction.user
 
         if not can_manage_profiles(actor):
@@ -322,7 +415,7 @@ class AgentProfiles(commands.Cog):
             )
             return False
 
-        if not can_manage_target(actor, member):
+        if not can_manage_this_profile(actor, member):
             await interaction.followup.send(
                 "⛔ Hiérarchie insuffisante : tu ne peux pas gérer "
                 "la fiche d'un membre de grade égal ou supérieur au tien.",
@@ -332,14 +425,8 @@ class AgentProfiles(commands.Cog):
 
         return True
 
-    def is_correct_guild(self, interaction):
-        return (
-            interaction.guild is not None
-            and interaction.guild.id == GUILD_ID
-        )
-
     # ======================================================
-    # /org
+    # /ORG
     # ======================================================
 
     @app_commands.command(
@@ -381,13 +468,14 @@ class AgentProfiles(commands.Cog):
         own_profile = member.id == interaction.user.id
 
         if not own_profile:
+
             if not can_manage_profiles(interaction.user):
                 return await interaction.response.send_message(
                     "⛔ Tu ne peux pas créer une fiche pour un autre agent.",
                     ephemeral=True
                 )
 
-            if not can_manage_target(interaction.user, member):
+            if not can_manage_this_profile(interaction.user, member):
                 return await interaction.response.send_message(
                     "⛔ Tu ne peux pas créer une fiche pour un membre "
                     "de grade égal ou supérieur au tien.",
@@ -412,7 +500,10 @@ class AgentProfiles(commands.Cog):
                 ephemeral=True
             )
 
-        profiles = self.bot.db.setdefault("agent_profiles", {})
+        profiles = self.bot.db.setdefault(
+            "agent_profiles",
+            {}
+        )
 
         if str(member.id) in profiles:
             return await interaction.response.send_message(
@@ -439,6 +530,7 @@ class AgentProfiles(commands.Cog):
         }
 
         profiles[str(member.id)] = profile
+
         save_db(self.bot.db)
 
         await interaction.response.defer(ephemeral=True)
@@ -472,7 +564,7 @@ class AgentProfiles(commands.Cog):
         )
 
     # ======================================================
-    # /valider
+    # /VALIDER
     # ======================================================
 
     @app_commands.command(
@@ -516,7 +608,8 @@ class AgentProfiles(commands.Cog):
 
         if profile.get("status") == "Refusée":
             return await interaction.followup.send(
-                "⛔ Cette fiche a été refusée. Une nouvelle fiche doit être créée.",
+                "⛔ Cette fiche a été refusée. "
+                "Une nouvelle fiche doit être créée.",
                 ephemeral=True
             )
 
@@ -555,12 +648,7 @@ class AgentProfiles(commands.Cog):
             profile
         )
 
-        try:
-            await self.update_registry()
-            registry_updated = True
-        except discord.HTTPException as error:
-            print(f"[MATRICULES] Erreur : {error!r}")
-            registry_updated = False
+        registry_updated = await self.update_registry()
 
         published = await self.refresh_profile_message(
             membre,
@@ -577,10 +665,15 @@ class AgentProfiles(commands.Cog):
             result += f"\n⚠️ Pseudo non modifié : {rename_result}"
 
         if not published:
-            result += "\n⚠️ Impossible d'actualiser la fiche dans le salon."
+            result += (
+                "\n⚠️ Impossible d'actualiser la fiche dans le salon."
+            )
 
         if not registry_updated:
-            result += "\n⚠️ Le registre des matricules n'a pas pu être actualisé."
+            result += (
+                "\n⚠️ Le registre des matricules n'a pas pu "
+                "être actualisé."
+            )
 
         await interaction.followup.send(
             result,
@@ -588,7 +681,7 @@ class AgentProfiles(commands.Cog):
         )
 
     # ======================================================
-    # /refuser
+    # /REFUSER
     # ======================================================
 
     @app_commands.command(
@@ -628,7 +721,8 @@ class AgentProfiles(commands.Cog):
 
         if profile.get("status") == "Validée":
             return await interaction.followup.send(
-                "⛔ Cette fiche est déjà validée. Contacte un responsable pour la corriger.",
+                "⛔ Cette fiche est déjà validée. "
+                "Contacte un responsable pour la corriger.",
                 ephemeral=True
             )
 
@@ -653,12 +747,7 @@ class AgentProfiles(commands.Cog):
 
         save_db(self.bot.db)
 
-        try:
-            await self.update_registry()
-            registry_updated = True
-        except discord.HTTPException as error:
-            print(f"[MATRICULES] Erreur : {error!r}")
-            registry_updated = False
+        registry_updated = await self.update_registry()
 
         published = await self.refresh_profile_message(
             membre,
@@ -671,10 +760,15 @@ class AgentProfiles(commands.Cog):
         )
 
         if not published:
-            result += "\n⚠️ Impossible d'actualiser la fiche dans le salon."
+            result += (
+                "\n⚠️ Impossible d'actualiser la fiche dans le salon."
+            )
 
         if not registry_updated:
-            result += "\n⚠️ Le registre des matricules n'a pas pu être actualisé."
+            result += (
+                "\n⚠️ Le registre des matricules n'a pas pu "
+                "être actualisé."
+            )
 
         await interaction.followup.send(
             result,
@@ -682,7 +776,7 @@ class AgentProfiles(commands.Cog):
         )
 
     # ======================================================
-    # /info
+    # /INFO
     # ======================================================
 
     @app_commands.command(
@@ -706,6 +800,7 @@ class AgentProfiles(commands.Cog):
             )
 
         member = membre or interaction.user
+
         profile = self.get_target_profile(member)
 
         if profile is None:
@@ -715,12 +810,15 @@ class AgentProfiles(commands.Cog):
             )
 
         await interaction.response.send_message(
-            embed=self.create_profile_embed(member, profile),
+            embed=self.create_profile_embed(
+                member,
+                profile
+            ),
             ephemeral=True
         )
 
     # ======================================================
-    # /config_matri
+    # /CONFIG_MATRI
     # ======================================================
 
     @app_commands.command(
@@ -747,21 +845,12 @@ class AgentProfiles(commands.Cog):
 
         await interaction.response.defer(ephemeral=True)
 
-        try:
-            updated = await self.update_registry()
+        updated = await self.update_registry()
 
-            if not updated:
-                return await interaction.followup.send(
-                    "❌ La fonction de mise à jour du registre "
-                    "n'est pas disponible dans bot.py.",
-                    ephemeral=True
-                )
-
-        except discord.HTTPException as error:
-            print(f"[MATRICULES] Erreur : {error!r}")
-
+        if not updated:
             return await interaction.followup.send(
-                "❌ Impossible d'actualiser le registre.",
+                "❌ Impossible d'actualiser le registre. "
+                "Vérifie la fonction correspondante dans bot.py.",
                 ephemeral=True
             )
 
@@ -770,6 +859,10 @@ class AgentProfiles(commands.Cog):
             ephemeral=True
         )
 
+
+# ==========================================================
+# CHARGEMENT DU COG
+# ==========================================================
 
 async def setup(bot):
     await bot.add_cog(AgentProfiles(bot))

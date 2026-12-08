@@ -122,6 +122,7 @@ class PoliceBot(commands.Bot):
             "cogs.administration",
             "cogs.mandates",
             "cogs.agent_profiles",
+            "cogs.tools",
         ]
 
         print("-----------------------------------")
